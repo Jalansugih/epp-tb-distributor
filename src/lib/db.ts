@@ -108,7 +108,12 @@ export async function fetchTable<T extends { id: string }>(table: TableName): Pr
     if (error) {
       console.error(`[Supabase] fetchTable(${table}) failed:`, error.message);
       if (isNetworkError(error)) return readCache();
-      return [];
+      // Jangan pernah mengembalikan [] untuk galat server (RLS, 5xx, dsb.): layar akan
+      // tampak "kosong" seolah data hilang, dan pemanggil (mis. rollback stok) akan
+      // menimpa state yang benar dengan daftar kosong. Biarkan pemanggil menangani.
+      throw Object.assign(new Error(`Gagal memuat ${table}: ${error.message}`), {
+        status: (error as { status?: number }).status,
+      });
     }
     const page = data ?? [];
     collected.push(...page);
@@ -360,6 +365,28 @@ export async function cancelInventoryInvoice(invoiceType: 'sales' | 'purchase', 
       throw Object.assign(new Error(error.message), { status: (error as { status?: number }).status });
     }
   });
+}
+
+/**
+ * Batalkan pembayaran (khusus Admin; ditegakkan server). Baris pembayaran ditandai 'Voided', jurnalnya
+ * dibalik, dan faktur + piutang/hutang dihitung ulang server dalam satu transaksi.
+ * Sengaja TIDAK masuk antrean offline: hasilnya (status faktur/piutang) harus dimuat ulang dari server
+ * agar layar tidak menampilkan angka tebakan, jadi butuh koneksi.
+ */
+export async function voidPayment(kind: 'sales' | 'purchase', paymentId: string, reason: string): Promise<void> {
+  if (!supabase) throw new Error('Pembatalan pembayaran memerlukan koneksi ke database.');
+  requireOrganization();
+  const { error } = await supabase.rpc('void_payment', { p_kind: kind, p_payment_id: paymentId, p_reason: reason });
+  if (error) {
+    console.error(`[Supabase] void_payment(${kind}, ${paymentId}) failed:`, error.message);
+    const friendly: Record<string, string> = {
+      PAYMENT_VOID_ADMIN_ONLY: 'Hanya Admin yang dapat membatalkan pembayaran.',
+      PAYMENT_NOT_FOUND: 'Pembayaran tidak ditemukan.',
+      PAYMENT_VOID_FIELDS_INVALID: 'Alasan pembatalan wajib diisi (maksimal 500 karakter).',
+    };
+    const key = Object.keys(friendly).find((k) => error.message.includes(k));
+    throw Object.assign(new Error(key ? friendly[key] : error.message), { status: (error as { status?: number }).status });
+  }
 }
 
 /**

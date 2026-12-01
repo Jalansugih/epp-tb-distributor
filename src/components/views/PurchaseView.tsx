@@ -42,7 +42,8 @@ export const PurchaseView: React.FC = () => {
     convertPRtoPO,
     updatePOStatus,
     reverseGoodsReceipt,
-    cancelPurchaseInvoice
+    cancelPurchaseInvoice,
+    voidSupplierPayment
   } = useApp();
   const { profile } = useAuth();
   const isAdmin = profile?.role?.toLowerCase() === 'admin';
@@ -691,22 +692,45 @@ export const PurchaseView: React.FC = () => {
               </thead>
               <tbody className="divide-y divide-slate-200 font-medium">
                 {filteredPayments.map((pay) => (
-                  <tr key={pay.id} className="hover:bg-slate-50">
-                    <td className="p-3 font-bold text-blue-700">{pay.paymentNumber}</td>
+                  <tr key={pay.id} className={pay.status === 'Voided' ? 'bg-slate-50 text-slate-400' : 'hover:bg-slate-50'}>
+                    <td className="p-3 font-bold text-blue-700">
+                      <span className={pay.status === 'Voided' ? 'line-through text-slate-400' : ''}>{pay.paymentNumber}</span>
+                      {pay.status === 'Voided' && (
+                        <span
+                          title={pay.voidReason ? `Alasan: ${pay.voidReason}` : undefined}
+                          className="ml-2 px-1.5 py-0.5 rounded bg-rose-100 text-rose-700 font-bold text-[9px]"
+                        >
+                          Dibatalkan
+                        </span>
+                      )}
+                    </td>
                     <td className="p-3 text-slate-600">{pay.date}</td>
                     <td className="p-3 font-bold text-slate-900">{pay.supplierName}</td>
                     <td className="p-3 font-semibold text-slate-800">{pay.invoice}</td>
                     <td className="p-3 font-semibold text-slate-700">{pay.paymentMethod}</td>
-                    <td className="p-3 text-right font-black text-emerald-600">{formatRupiah(pay.amount)}</td>
+                    <td className={`p-3 text-right font-black ${pay.status === 'Voided' ? 'line-through text-slate-400' : 'text-emerald-600'}`}>{formatRupiah(pay.amount)}</td>
                     <td className="p-3 text-slate-600">{pay.reference}</td>
                     <td className="p-3 text-center">
-                      <button
-                        onClick={() => openDocModal('PAYMENT RECEIPT', `Kwitansi ${pay.paymentNumber}`, pay)}
-                        className="px-2.5 py-1 bg-slate-100 hover:bg-slate-200 text-slate-800 font-semibold rounded-lg flex items-center gap-1 mx-auto"
-                      >
-                        <Printer className="w-3.5 h-3.5 text-blue-600" />
-                        Kwitansi
-                      </button>
+                      <div className="flex items-center justify-center gap-1.5">
+                        <button
+                          onClick={() => openDocModal('PAYMENT RECEIPT', `Kwitansi ${pay.paymentNumber}`, pay)}
+                          className="px-2.5 py-1 bg-slate-100 hover:bg-slate-200 text-slate-800 font-semibold rounded-lg flex items-center gap-1"
+                        >
+                          <Printer className="w-3.5 h-3.5 text-blue-600" />
+                          Kwitansi
+                        </button>
+                        {isAdmin && pay.status !== 'Voided' && (
+                          <button
+                            onClick={() => {
+                              const reason = window.prompt(`Alasan pembatalan pembayaran ${pay.paymentNumber} (${formatRupiah(pay.amount)}):`);
+                              if (reason?.trim()) void voidSupplierPayment(pay.id, reason.trim());
+                            }}
+                            className="px-2.5 py-1 bg-rose-600 hover:bg-rose-700 text-white rounded-lg font-bold"
+                          >
+                            Batalkan
+                          </button>
+                        )}
+                      </div>
                     </td>
                   </tr>
                 ))}

@@ -26,12 +26,13 @@ import { APP_NAME, APP_VERSION } from './lib/appInfo';
 import { ErrorBoundary } from './components/common/ErrorBoundary';
 import { OfflineBanner } from './components/common/OfflineBanner';
 import { SubscriptionBanner } from './components/common/SubscriptionBanner';
+import { LoadErrorBanner } from './components/common/LoadErrorBanner';
 import { formatDate } from './lib/subscription';
 import { useOnlineStatus } from './hooks/useOffline';
 import { Server, Warehouse as WarehouseIcon } from 'lucide-react';
 
 const MainLayout: React.FC = () => {
-  const { currentView, setCurrentView, isCloudConnected, isLoadingData, warehouses } = useApp();
+  const { currentView, setCurrentView, isCloudConnected, isLoadingData, loadError, retryLoadData, warehouses } = useApp();
   const { user, profile } = useAuth();
 
   // MainLayout only ever renders once the user is authenticated (see
@@ -105,6 +106,7 @@ const MainLayout: React.FC = () => {
 
           <OfflineBanner />
           <SubscriptionBanner />
+          <LoadErrorBanner message={loadError} onRetry={retryLoadData} />
 
           {/* Dynamic Page Content */}
           <main className="flex-1 min-w-0 p-3 sm:p-4 lg:p-6 max-w-7xl w-full mx-auto space-y-4 sm:space-y-6">
@@ -116,7 +118,7 @@ const MainLayout: React.FC = () => {
             <div className="flex items-center gap-4">
               <span className={`flex items-center gap-1.5 font-bold ${isOnline ? 'text-emerald-600' : 'text-amber-600'}`}>
                 <span className={`w-2 h-2 rounded-full ${isOnline ? 'bg-emerald-500 animate-pulse' : 'bg-amber-500'}`}></span>
-                {!isOnline ? 'Offline — data lokal' : isLoadingData ? 'Menyinkronkan…' : 'Supabase Connected'}
+                {!isOnline ? 'Offline — data lokal' : loadError ? 'Gagal memuat data' : isLoadingData ? 'Menyinkronkan…' : 'Supabase Connected'}
               </span>
               <span className="hidden md:inline-block text-slate-300">|</span>
               <span className="hidden md:flex items-center gap-1 text-slate-600">

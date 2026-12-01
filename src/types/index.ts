@@ -431,6 +431,11 @@ export interface SalesPayment {
   amount: number;
   notes?: string;
   activities?: ActivityLogItem[];
+  /** Diisi saat pembayaran dibatalkan Admin. Baris tidak dihapus (jejak audit) dan tidak lagi dihitung. */
+  status?: 'Voided';
+  voidReason?: string;
+  voidedAt?: string;
+  voidedBy?: string;
 }
 
 export interface Receivable {
@@ -598,6 +603,11 @@ export interface SupplierPayment {
   referenceNo?: string;
   notes?: string;
   activities?: ActivityLogItem[];
+  /** Diisi saat pembayaran dibatalkan Admin. Baris tidak dihapus (jejak audit) dan tidak lagi dihitung. */
+  status?: 'Voided';
+  voidReason?: string;
+  voidedAt?: string;
+  voidedBy?: string;
 }
 
 export interface PayableAgingSummary {

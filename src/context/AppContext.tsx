@@ -5,7 +5,7 @@ import { calculateCogs, calculateDeliveryStock, calculateGoodsReceiptStock, calc
 import { useAuth } from './AuthContext';
 import { postJournalEntry, cashAccountForPayment } from '../lib/accounting';
 import { isSupabaseConfigured } from '../lib/supabaseClient';
-import { fetchTable, upsertRow, upsertRowsInChunks, deleteRow, deleteAllRows, applyStockChanges, createDeliveryWithStock, applyStockTransfer, reverseInventoryDocument, cancelInventoryInvoice, updateProductMasters, createProductsWithOpeningStock, createSalesOrderWithStockCheck, persist, type TableName } from '../lib/db';
+import { fetchTable, upsertRow, upsertRowsInChunks, deleteRow, deleteAllRows, applyStockChanges, createDeliveryWithStock, applyStockTransfer, reverseInventoryDocument, cancelInventoryInvoice, voidPayment, updateProductMasters, createProductsWithOpeningStock, createSalesOrderWithStockCheck, persist, type TableName } from '../lib/db';
 import {
   ViewMode,
   Customer,
@@ -80,6 +80,10 @@ interface AppContextType {
   currentView: ViewMode;
   setCurrentView: (view: ViewMode) => void;
   isLoadingData: boolean;
+  /** Pesan galat bila pemuatan awal dari server gagal (null = tidak ada galat). */
+  loadError: string | null;
+  /** Muat ulang seluruh data perusahaan dari server. */
+  retryLoadData: () => void;
   isCloudConnected: boolean;
   customers: Customer[];
   suppliers: Supplier[];
@@ -190,6 +194,9 @@ interface AppContextType {
   updateDeliveryStatus: (id: string, status: DeliveryOrder['status']) => void;
   addSalesInvoice: (inv: SalesInvoice) => void;
   cancelSalesInvoice: (id: string, reason: string) => void;
+  /** Admin: batalkan pembayaran (baris tetap tersimpan sebagai Voided; faktur/piutang terbuka lagi). */
+  voidSalesPayment: (id: string, reason: string) => Promise<void>;
+  voidSupplierPayment: (id: string, reason: string) => Promise<void>;
   recordSalesPayment: (pay: SalesPayment) => void;
 
   // Purchase Actions
@@ -231,6 +238,9 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
   };
   const [currentView, setCurrentView] = useState<ViewMode>('dashboard');
   const [isLoadingData, setIsLoadingData] = useState<boolean>(isSupabaseConfigured);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [loadAttempt, setLoadAttempt] = useState(0);
+  const retryLoadData = () => setLoadAttempt((n) => n + 1);
   const [customers, setCustomers] = useState<Customer[]>(mockCustomers);
   const [suppliers, setSuppliers] = useState<Supplier[]>(mockSuppliers);
   const [products, setProducts] = useState<Product[]>(mockProducts);
@@ -276,6 +286,8 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     if (!isSupabaseConfigured) return;
 
     let cancelled = false;
+    setLoadError(null);
+    setIsLoadingData(true);
 
     const loadAll = async () => {
       const [
@@ -354,14 +366,17 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
 
     loadAll().catch((err) => {
       console.error('[Supabase] Initial data load failed:', err);
-      if (!cancelled) setIsLoadingData(false);
+      if (cancelled) return;
+      // Tampilkan galat secara eksplisit: layar kosong TIDAK boleh terbaca sebagai "tidak ada data".
+      setLoadError(err instanceof Error && err.message ? err.message : 'Data perusahaan gagal dimuat dari server.');
+      setIsLoadingData(false);
     });
 
     return () => {
       cancelled = true;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [loadAttempt]);
 
   // Modals
   const [isDiscountModalOpen, setIsDiscountModalOpen] = useState(false);
@@ -1308,7 +1323,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     const invoice = invoices.find((item) => item.id === id);
     if (!invoice || invoice.status === 'Cancelled') return;
     if (!requireAdmin('membatalkan faktur penjualan')) return;
-    if (invoice.status === 'Paid' || invoice.paidAmount > 0 || payments.some((payment) => payment.invoiceNo === invoice.code)) {
+    if (invoice.status === 'Paid' || invoice.paidAmount > 0 || payments.some((payment) => payment.invoiceNo === invoice.code && payment.status !== 'Voided')) {
       addToast(`Faktur ${invoice.code} sudah memiliki pembayaran dan tidak dapat dibatalkan.`, 'danger');
       return;
     }
@@ -1330,6 +1345,57 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     setSalesOrders((prev) => prev.map((item) => matchedOrders.find((next) => next.id === item.id) ?? item));
     persistRows('sales_orders', matchedOrders);
     addToast(`Faktur ${invoice.code} dibatalkan. Jurnal dibalik dan piutang ditutup; stok tetap mengikuti Surat Jalan/retur.`, 'success');
+  };
+
+  // Setelah server membatalkan pembayaran, status faktur/piutang/hutang dihitung ulang di server.
+  // Muat ulang tabel terkait supaya layar memakai angka server, bukan hitungan sisi klien.
+  const reloadPaymentTables = async (kind: 'sales' | 'purchase') => {
+    if (kind === 'sales') {
+      const [p, i, r] = await Promise.all([
+        fetchTable<SalesPayment>('payments'), fetchTable<SalesInvoice>('invoices'), fetchTable<Receivable>('receivables'),
+      ]);
+      setPayments(p); setInvoices(i); setReceivables(r);
+    } else {
+      const [p, i, a] = await Promise.all([
+        fetchTable<SupplierPayment>('supplier_payments'), fetchTable<PurchaseInvoice>('purchase_invoices'), fetchTable<Payable>('payables'),
+      ]);
+      setSupplierPayments(p); setPurchaseInvoices(i); setPayables(a);
+    }
+  };
+
+  const voidPaymentFlow = async (kind: 'sales' | 'purchase', id: string, reason: string, label: string) => {
+    if (!requireAdmin('membatalkan pembayaran')) return;
+    const trimmed = reason.trim();
+    if (!trimmed) {
+      addToast('Alasan pembatalan wajib diisi.', 'warning');
+      return;
+    }
+    try {
+      await voidPayment(kind, id, trimmed);
+    } catch (err) {
+      addToast(err instanceof Error ? err.message : `Pembatalan pembayaran ${label} gagal.`, 'danger');
+      return;
+    }
+    try {
+      await reloadPaymentTables(kind);
+    } catch (err) {
+      console.error('[Supabase] Reload after void failed:', err);
+      addToast(`Pembayaran ${label} dibatalkan, tetapi tampilan gagal dimuat ulang. Muat ulang halaman untuk melihat angka terbaru.`, 'warning');
+      return;
+    }
+    addToast(`Pembayaran ${label} dibatalkan. Jurnal dibalik dan ${kind === 'sales' ? 'piutang' : 'hutang'} terbuka kembali.`, 'success');
+  };
+
+  const voidSalesPayment = (id: string, reason: string) => {
+    const pay = payments.find((item) => item.id === id);
+    if (!pay || pay.status === 'Voided') return Promise.resolve();
+    return voidPaymentFlow('sales', id, reason, pay.code);
+  };
+
+  const voidSupplierPayment = (id: string, reason: string) => {
+    const pay = supplierPayments.find((item) => item.id === id);
+    if (!pay || pay.status === 'Voided') return Promise.resolve();
+    return voidPaymentFlow('purchase', id, reason, pay.paymentNumber);
   };
 
   const recordSalesPayment = (pay: SalesPayment) => {
@@ -1735,8 +1801,10 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     if (!invoice || invoice.status === 'Cancelled') return;
     if (!requireAdmin('membatalkan faktur pembelian')) return;
     if (invoice.status === 'Paid' || invoice.paidAmount > 0 || supplierPayments.some((payment) =>
-      payment.invoice === invoice.code || payment.invoiceNo === invoice.code
-      || payment.invoice === invoice.supplierInvoiceNo || payment.invoiceNo === invoice.supplierInvoiceNo
+      payment.status !== 'Voided' && (
+        payment.invoice === invoice.code || payment.invoiceNo === invoice.code
+        || payment.invoice === invoice.supplierInvoiceNo || payment.invoiceNo === invoice.supplierInvoiceNo
+      )
     )) {
       addToast(`Faktur ${invoice.code} sudah memiliki pembayaran dan tidak dapat dibatalkan.`, 'danger');
       return;
@@ -2098,6 +2166,8 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         currentView,
         setCurrentView,
         isLoadingData,
+        loadError,
+        retryLoadData,
         isCloudConnected: isSupabaseConfigured,
         customers,
         suppliers,
@@ -2206,6 +2276,8 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         updateDeliveryStatus,
         addSalesInvoice,
         cancelSalesInvoice,
+        voidSalesPayment,
+        voidSupplierPayment,
         recordSalesPayment,
 
         addPurchaseRequest,

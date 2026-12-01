@@ -1038,13 +1038,15 @@ begin
   if p_invoice_type = 'sales' then
     v_reference_type := 'sales_invoice';
     select data into v_doc from public.invoices where organization_id = v_org and id = p_invoice_id for update;
-    if exists (select 1 from public.payments where organization_id = v_org and data->>'invoiceNo' = v_doc->>'code') then
+    if exists (select 1 from public.payments where organization_id = v_org and data->>'invoiceNo' = v_doc->>'code'
+                  and coalesce(data->>'status', '') <> 'Voided') then
       raise exception 'INVOICE_HAS_PAYMENTS';
     end if;
   elsif p_invoice_type = 'purchase' then
     v_reference_type := 'purchase_invoice';
     select data into v_doc from public.purchase_invoices where organization_id = v_org and id = p_invoice_id for update;
     if exists (select 1 from public.supplier_payments where organization_id = v_org
+      and coalesce(data->>'status', '') <> 'Voided'
       and coalesce(data->>'invoice', data->>'invoiceNo') in (v_doc->>'code', v_doc->>'supplierInvoiceNo')) then
       raise exception 'INVOICE_HAS_PAYMENTS';
     end if;
@@ -1464,6 +1466,9 @@ begin
   if p_type in ('sales_invoice', 'purchase_invoice') and d->>'status' = 'Cancelled' then
     raise exception 'JURNAL_FAKTUR_DIBATALKAN';
   end if;
+  if p_type in ('sales_payment', 'supplier_payment') and d->>'status' = 'Voided' then
+    raise exception 'JURNAL_PEMBAYARAN_DIBATALKAN';
+  end if;
 
   v_total := coalesce(nullif(d->>'totalAmount', '')::numeric, 0);
   v_sub   := coalesce(nullif(d->>'subtotal', '')::numeric, 0);
@@ -1539,7 +1544,8 @@ begin
     if inv is not null then
       select coalesce(sum(coalesce(nullif(data->>'amount', '')::numeric, 0)), 0) into v_paid
         from public.payments
-       where organization_id = p_org and data->>'invoiceNo' = d->>'invoiceNo';
+       where organization_id = p_org and data->>'invoiceNo' = d->>'invoiceNo'
+         and coalesce(data->>'status', '') <> 'Voided';
       if v_paid > coalesce(nullif(inv->>'totalAmount', '')::numeric, 0) + 1 then
         raise exception 'JURNAL_PEMBAYARAN_MELEBIHI_FAKTUR';
       end if;
@@ -1972,3 +1978,46 @@ end;
 $$;
 revoke all on function public.stock_reconciliation() from public, anon;
 grant execute on function public.stock_reconciliation() to authenticated;
+
+-- ============================================================================
+-- Pengaman isolasi tenant (jalankan terakhir)
+-- Membuang sisa policy lama "allow_authenticated_*" (hanya mengecek auth.role(),
+-- tanpa batas organisasi) dan menggagalkan patch bila ada policy pada tabel data
+-- yang tidak membatasi baris ke organisasi pemanggil.
+-- ============================================================================
+do $$
+declare
+  t text;
+  pol record;
+  data_tables text[] := array[
+    'customers','suppliers','products','categories','brands','uoms',
+    'price_lists','discount_rules','payment_terms','salespersons','warehouses',
+    'sales_orders','quotations','deliveries','invoices','payments',
+    'purchase_requests','purchase_orders','goods_receipts','purchase_invoices',
+    'supplier_payments','receivables','payables','stock_movements',
+    'stock_transfers','stock_adjustments','batch_serials','notifications',
+    'system_settings'
+  ];
+begin
+  foreach t in array data_tables loop
+    for pol in
+      select policyname from pg_policies
+       where schemaname = 'public' and tablename = t and policyname like 'allow\_authenticated\_%'
+    loop
+      execute format('drop policy if exists %I on public.%I;', pol.policyname, t);
+      raise warning 'Policy lintas-tenant % pada % dihapus', pol.policyname, t;
+    end loop;
+
+    for pol in
+      select policyname, cmd, qual, with_check from pg_policies
+       where schemaname = 'public' and tablename = t
+    loop
+      if pol.cmd in ('SELECT','UPDATE','DELETE','ALL') and coalesce(pol.qual, '') not like '%organization_id%' then
+        raise exception 'Policy % pada % tidak dibatasi organization_id (USING)', pol.policyname, t;
+      end if;
+      if pol.cmd in ('INSERT','UPDATE','ALL') and coalesce(pol.with_check, '') not like '%organization_id%' then
+        raise exception 'Policy % pada % tidak dibatasi organization_id (WITH CHECK)', pol.policyname, t;
+      end if;
+    end loop;
+  end loop;
+end $$;

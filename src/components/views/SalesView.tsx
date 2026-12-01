@@ -52,6 +52,7 @@ export const SalesView: React.FC = () => {
     updateDeliveryStatus,
     addSalesInvoice,
     cancelSalesInvoice,
+    voidSalesPayment,
     recordSalesPayment,
     addToast
   } = useApp();
@@ -791,8 +792,18 @@ export const SalesView: React.FC = () => {
               </thead>
               <tbody className="divide-y divide-slate-200 font-medium">
                 {payments.map((p) => (
-                  <tr key={p.id} className="hover:bg-slate-50 transition-colors">
-                    <td className="p-3 font-bold text-blue-700">{p.code}</td>
+                  <tr key={p.id} className={`transition-colors ${p.status === 'Voided' ? 'bg-slate-50 text-slate-400' : 'hover:bg-slate-50'}`}>
+                    <td className="p-3 font-bold text-blue-700">
+                      <span className={p.status === 'Voided' ? 'line-through text-slate-400' : ''}>{p.code}</span>
+                      {p.status === 'Voided' && (
+                        <span
+                          title={p.voidReason ? `Alasan: ${p.voidReason}` : undefined}
+                          className="ml-2 px-1.5 py-0.5 rounded bg-rose-100 text-rose-700 font-bold text-[9px] no-underline"
+                        >
+                          Dibatalkan
+                        </span>
+                      )}
+                    </td>
                     <td className="p-3 text-slate-600">{p.date}</td>
                     <td className="p-3 font-bold text-slate-900">{p.customerName}</td>
                     <td className="p-3 font-bold text-slate-700">{p.invoiceNo}</td>
@@ -802,14 +813,27 @@ export const SalesView: React.FC = () => {
                       </span>
                     </td>
                     <td className="p-3 text-slate-600">{p.bankName} ({p.referenceNo})</td>
-                    <td className="p-3 text-right font-black text-emerald-600">{formatRupiah(p.amount)}</td>
+                    <td className={`p-3 text-right font-black ${p.status === 'Voided' ? 'line-through text-slate-400' : 'text-emerald-600'}`}>{formatRupiah(p.amount)}</td>
                     <td className="p-3 text-center">
-                      <button
-                        onClick={() => openDocModal('BUKTI PELUNASAN', `Resi ${p.code}`, p)}
-                        className="px-2.5 py-1 bg-slate-100 hover:bg-slate-200 text-slate-800 rounded-lg font-bold text-[10px]"
-                      >
-                        Cetak Resi
-                      </button>
+                      <div className="flex items-center justify-center gap-1.5">
+                        <button
+                          onClick={() => openDocModal('BUKTI PELUNASAN', `Resi ${p.code}`, p)}
+                          className="px-2.5 py-1 bg-slate-100 hover:bg-slate-200 text-slate-800 rounded-lg font-bold text-[10px]"
+                        >
+                          Cetak Resi
+                        </button>
+                        {isAdmin && p.status !== 'Voided' && (
+                          <button
+                            onClick={() => {
+                              const reason = window.prompt(`Alasan pembatalan pembayaran ${p.code} (${formatRupiah(p.amount)}):`);
+                              if (reason?.trim()) void voidSalesPayment(p.id, reason.trim());
+                            }}
+                            className="px-2.5 py-1 bg-rose-600 hover:bg-rose-700 text-white rounded-lg font-bold text-[10px]"
+                          >
+                            Batalkan
+                          </button>
+                        )}
+                      </div>
                     </td>
                   </tr>
                 ))}

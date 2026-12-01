@@ -69,8 +69,12 @@ begin
 
     execute format('alter table %I enable row level security;', t);
 
-    -- Remove any policy created by an older version of this schema, then
-    -- enforce authenticated-only CRUD for the current application.
+    -- Remove any policy created by an older version of this schema.
+    -- SENGAJA tidak membuat policy apa pun di sini: RLS aktif tanpa policy berarti
+    -- semua akses DITOLAK. Policy yang benar (dibatasi organisasi + peran) dibuat di
+    -- blok "active_*" di bawah. Dulu di sini dibuat policy "allow_authenticated_*"
+    -- yang hanya mengecek auth.role() = 'authenticated' (tanpa batas organisasi);
+    -- bila skrip terhenti sebelum blok di bawah, semua perusahaan saling terbaca.
     for pol in
       select policyname
       from pg_policies
@@ -78,13 +82,6 @@ begin
     loop
       execute format('drop policy if exists %I on %I;', pol.policyname, t);
     end loop;
-
-    execute format($f$
-      create policy "allow_authenticated_%1$s" on %1$I
-        for all to authenticated
-        using (auth.role() = 'authenticated')
-        with check (auth.role() = 'authenticated');
-    $f$, t);
   end loop;
 end $$;
 
